@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDFs of Rage: Streets Edition</title>
+  <style>
+    body{margin:0;overflow:hidden;background:#050010;font-family:Arial,sans-serif;color:#fff;user-select:none;cursor:default}
+    #hud-left{position:absolute;top:10px;left:20px;z-index:30;pointer-events:none}
+    #hud-right{position:absolute;top:10px;right:20px;z-index:30;display:flex;gap:10px;pointer-events:auto}
+    .score-box{font-size:32px;color:#ff0;text-shadow:3px 3px 0 #000;font-weight:900;font-style:italic;font-family:Impact,sans-serif;letter-spacing:1px}
+    .info-text{font-size:14px;color:#0f0;font-weight:700;font-family:monospace;margin-top:5px;text-shadow:1px 1px 0 #000}
+    button,.file-btn{background:rgba(0,0,0,.7);color:#ccc;border:1px solid #777;padding:8px 15px;cursor:pointer;font-weight:700;text-transform:uppercase;font-size:12px;text-align:center;border-radius:6px;transition:.2s;white-space:nowrap;backdrop-filter:blur(4px)}
+    button:hover,.file-btn:hover{background:#fff;color:#000;border-color:#fff;transform:scale(1.05)}
+    .file-btn{background:rgba(0,68,136,.8);border-color:#44aaff;color:#fff}
+    .reset-btn{background:rgba(136,0,0,.8);border-color:#ff4444;color:#fff}
+    input[type=file]{display:none}
+    canvas{display:block}
+    #instructions{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;background:rgba(10,10,20,.95);padding:40px;border:3px solid #f00;box-shadow:0 0 40px rgba(255,0,0,.4);z-index:100;display:flex;flex-direction:column;align-items:center;min-width:450px;pointer-events:auto;border-radius:12px}
+    h1{color:#ff0;font-size:48px;margin:0 0 10px;text-shadow:4px 4px 0 #f00;font-style:italic;text-transform:uppercase;font-family:Impact,sans-serif}
+    .key{color:#0ff;font-weight:700;background:#333;padding:2px 6px;border-radius:4px;border:1px solid #555}
+  </style>
+</head>
+<body>
+  <div id="hud-left">
+    <div class="score-box">ARQUIVADOS: <span id="scoreVal">0</span></div>
+    <div class="info-text">ZOOM: <span id="zoomDisplay">100%</span></div>
+  </div>
+
+  <div id="hud-right">
+    <label class="file-btn">
+      📂 UPLOAD
+      <input type="file" id="pdfInput" multiple accept=".pdf" onchange="handlePdfUpload(this)" />
+    </label>
+    <button onclick="saveGameJSON()">💾 SALVAR</button>
+    <label class="file-btn" style="background:rgba(50,50,50,0.8);">
+      📂 CARREGAR
+      <input type="file" id="jsonInput" accept=".json" onchange="loadGameJSON(this)" />
+    </label>
+    <button class="reset-btn" onclick="resetGame()">RESET</button>
+  </div>
+
+  <div id="instructions">
+    <h1>PDFs of Rage</h1>
+    <p style="color:#ddd;font-size:16px;margin-bottom:30px;">STREETS EDITION • SPRITES PIXEL • VARIEDADE</p>
+    <ul style="text-align:left;list-style:none;padding:0;color:#fff;font-size:16px;line-height:2.2;">
+      <li>🖱️ <span class="key">CLIQUE</span> ........ MOVER / ATACAR</li>
+      <li>🖱️ <span class="key">ARRASTAR</span> ..... CÂMERA LIVRE</li>
+      <li>🖱️ <span class="key">SCROLL</span> ........ ZOOM</li>
+      <li>👊 <span class="key">Z / X</span> ........... COMBATE MANUAL</li>
+    </ul>
+    <br />
+    <button onclick="startGame()" style="font-size:24px;padding:12px 40px;background:#cc0000;color:#fff;border:3px solid #fff;box-shadow:5px 5px 0 #000;font-family:Impact,sans-serif;">FIGHT!</button>
+  </div>
+
+  <canvas id="gameCanvas"></canvas>
+
+<script>
+/* PDFs of Rage — Streets Edition (Sprite Sheets)
+   Compatibilidade com o site antigo:
+   - postMessage({type:'spawn', label:'NOME'})
+   - window.fightSpawnFighter('NOME')
+   - postMessage({type:'reset'})
+*/
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+const GRAVITY = 0.8;
+
+// ===== VISUAL (CARTOON HERO) =====
+// true = desenha bonecos em estilo cartoon musculoso (tipo heroi). Mantem o sprite-sheet como fallback.
+const HERO_MODE = true;
+
+function splitNameForTag(name, maxLine=18, maxLines=4){
+  // Mantem o nome completo; apenas quebra em linhas para caber.
+  const raw = String(name ?? '');
+  const out = [];
+  let cur = '';
+  for (const ch of raw){
+    cur += ch;
+    if (cur.length >= maxLine){
+      out.push(cur);
+      cur = '';
+      if (out.length >= maxLines) break;
+    }
+  }
+  if (cur && out.length < maxLines) out.push(cur);
+  return out;
+}
+
+function roundRect(ctx, x, y, w, h, r){
+  const rr = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+rr, y);
+  ctx.lineTo(x+w-rr, y);
+  ctx.quadraticCurveTo(x+w, y, x+w, y+rr);
+  ctx.lineTo(x+w, y+h-rr);
+  ctx.quadraticCurveTo(x+w, y+h, x+w-rr, y+h);
+  ctx.lineTo(x+rr, y+h);
+  ctx.quadraticCurveTo(x, y+h, x, y+h-rr);
+  ctx.lineTo(x, y+rr);
+  ctx.quadraticCurveTo(x, y, x+rr, y);
+  ctx.closePath();
+}
+
+function drawNameTag(ctx, name, x, yTop){
+  const lines = splitNameForTag(name, 22, 6);
+  const fontSize = 12;
+  const padX = 8;
+  const padY = 6;
+
+  ctx.save();
+  ctx.font = `900 ${fontSize}px Impact, Arial Black, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+
+  // calcula largura pelo maior trecho
+  let maxW = 0;
+  for (const ln of lines){
+    maxW = Math.max(maxW, ctx.measureText(ln).width);
+  }
+  const boxW = Math.max(60, maxW + padX*2);
+  const boxH = lines.length* (fontSize+2) + padY*2;
+  const bx = x - boxW/2;
+  const by = yTop - boxH;
+
+  // fundo
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.lineWidth = 2;
+  roundRect(ctx, bx, by, boxW, boxH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  // texto
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#ffcc00';
+  ctx.shadowColor = 'rgba(0,0,0,0.9)';
+  ctx.shadowBlur = 6;
+  let ty = by + padY;
+  for (const ln of lines){
+    ctx.fillText(ln, x, ty);
+    ty += fontSize + 2;
+  }
+  ctx.restore();
+}
+
+function makeHeroPalette(kind){
+  // Variedade: tons de pele, roupas e cabelo
+  const skins = ['#ffd1b5','#f1c27d','#e0ac69','#c68642','#8d5524'];
+  const shirts = ['#ff3b3b','#3b82f6','#22c55e','#f59e0b','#a855f7','#111827','#e5e7eb'];
+  const pants  = ['#111827','#1f2937','#0f172a','#334155','#0b3a8a','#7c2d12'];
+  const hairs  = ['#111827','#3f2a1b','#facc15','#e11d48','#ffffff'];
+  const pick = arr => arr[Math.floor(Math.random()*arr.length)];
+
+  const base = {
+    skin: pick(skins),
+    shirt: pick(shirts),
+    pants: pick(pants),
+    hair: pick(hairs),
+    gloves: '#111',
+    boots: '#111',
+    accent: pick(['#ffffff','#0ea5e9','#ef4444','#22c55e','#f59e0b','#a855f7'])
+  };
+
+  if (kind === 'enemy_female'){
+    base.shirt = pick(['#ec4899','#f43f5e','#8b5cf6','#22c55e','#eab308','#0ea5e9']);
+    base.hair = pick(['#111827','#7c3aed','#f97316','#facc15','#ffffff']);
+  }
+  if (kind === 'boss'){
+    base.shirt = '#111827';
+    base.pants = '#374151';
+    base.accent = '#facc15';
+  }
+  return base;
+}
+
+function drawHero(ctx, e, drawX, drawY){
+  // Estilo: proporcao "Battlefield Heroes" (sem copiar): cabeca maior, ombros largos, musculos.
+  const s = e.style || makeHeroPalette(e.sheetKey);
+  e.style = s;
+
+  const dir = e.facingRight ? 1 : -1;
+  ctx.save();
+  ctx.translate(drawX, drawY);
+  ctx.scale(dir, 1);
+
+  // Sombra do contorno
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillStyle = s.shirt;
+
+  // Bounce sutil
+  const bounce = (e.state === 'walk') ? Math.abs(Math.sin(e.animT*0.9))*4 : Math.sin(e.animT*0.5)*1.5;
+
+  // Cabeca (grande)
+  const headY = -92 - bounce;
+  ctx.fillStyle = s.skin;
+  ctx.beginPath();
+  ctx.arc(0, headY, 20, 0, Math.PI*2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Cabelo
+  ctx.fillStyle = s.hair;
+  ctx.beginPath();
+  ctx.arc(0, headY-6, 21, Math.PI, 0);
+  ctx.lineTo(21, headY+2);
+  ctx.lineTo(10, headY-2);
+  ctx.lineTo(-10, headY-2);
+  ctx.lineTo(-21, headY+2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Olhos
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(6, headY-2, 2.2, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(12, headY-2, 2.2, 0, Math.PI*2); ctx.fill();
+
+  // Tronco (ombros largos, cintura fina)
+  ctx.fillStyle = s.shirt;
+  const bodyY = -60 - bounce;
+  ctx.beginPath();
+  ctx.moveTo(-28, bodyY-26);
+  ctx.lineTo( 28, bodyY-26);
+  ctx.lineTo( 18, bodyY+18);
+  ctx.lineTo(-18, bodyY+18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Peito/abdomen
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, bodyY-18); ctx.lineTo(0, bodyY+12); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-10, bodyY-2); ctx.lineTo(10, bodyY-2); ctx.stroke();
+
+  // Cinto + quadril
+  ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+  ctx.lineWidth = 4;
+  ctx.fillStyle = s.pants;
+  ctx.beginPath();
+  ctx.roundRect(-20, bodyY+18, 40, 18, 6);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = s.accent;
+  ctx.fillRect(-10, bodyY+23, 20, 6);
+
+  // Pernas (musculosas)
+  const walk = Math.sin(e.animT);
+  const legA = (e.state==='walk') ? walk*0.7 : 0.15;
+  const legB = (e.state==='walk') ? -walk*0.7 : -0.15;
+
+  function leg(x, a){
+    ctx.save();
+    ctx.translate(x, bodyY+34);
+    ctx.rotate(a);
+    ctx.fillStyle = s.pants;
+    ctx.beginPath();
+    ctx.roundRect(-10, 0, 20, 28, 7);
+    ctx.fill();
+    ctx.stroke();
+    // canela
+    ctx.translate(0, 24);
+    ctx.rotate(-a*0.45);
+    ctx.beginPath();
+    ctx.roundRect(-9, 0, 18, 26, 7);
+    ctx.fill();
+    ctx.stroke();
+    // bota
+    ctx.fillStyle = s.boots;
+    ctx.beginPath();
+    ctx.roundRect(-12, 20, 26, 10, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  leg(-10, legB);
+  leg( 10, legA);
+
+  // Bracos (biceps grandes)
+  const armWalk = Math.sin(e.animT*0.9);
+  const armA = (e.state==='punch') ? -1.1 : (e.state==='walk' ? -armWalk*0.65 : -0.25);
+  const armB = (e.state==='punch') ?  0.8  : (e.state==='walk' ?  armWalk*0.55 :  0.55);
+
+  function arm(x, a){
+    ctx.save();
+    ctx.translate(x, bodyY-18);
+    ctx.rotate(a);
+
+    // biceps
+    ctx.fillStyle = s.skin;
+    ctx.beginPath();
+    ctx.roundRect(-8, 0, 16, 22, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // antebraco
+    ctx.translate(0, 18);
+    ctx.rotate(a*-0.35);
+    ctx.beginPath();
+    ctx.roundRect(-7, 0, 14, 20, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    // luva / mao grande
+    ctx.fillStyle = s.gloves;
+    ctx.beginPath();
+    ctx.roundRect(-10, 14, 20, 14, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  arm(-32, armB);
+  arm( 32, armA);
+
+  ctx.restore();
+}
+
+let zoomLevel = 1.0;
+let camera = { x: 0, y: 0 };
+
+const GROUND_Y_MIN = 350;
+const GROUND_Y_MAX = 2000;
+const WORLD_HORIZON_Y = 300;
+
+let gameState = {
+  running: false,
+  score: 0,
+  player: null,
+  enemies: [],
+  particles: [],
+  markers: [],
+};
+
+let ENTITY_ID_SEQ = 1;
+let keys = {};
+let isMouseDown = false;
+let startMouseX = 0;
+let startMouseY = 0;
+let isDraggingCamera = false;
+let lastMouseX = 0;
+let lastMouseY = 0;
+let nextSpawnX = 0;
+
+// ---- SPRITES ----
+const SPRITES = {
+  player: { src: 'assets/sprites/player.png' },
+  enemy_male: { src: 'assets/sprites/enemy_male.png' },
+  enemy_female: { src: 'assets/sprites/enemy_female.png' },
+  boss: { src: 'assets/sprites/boss.png' }
+};
+
+const FRAME_W = 64;
+const FRAME_H = 64;
+
+const ANIMS = {
+  idle:  [0,1],
+  walk:  [2,3],
+  punch: [4,5],
+  kick:  [6,7]
+};
+
+function loadImage(src){
+  return new Promise((resolve,reject)=>{
+    const img=new Image();
+    img.onload=()=>resolve(img);
+    img.onerror=reject;
+    img.src=src;
+  });
+}
+
+async function loadSprites(){
+  for (const k of Object.keys(SPRITES)) {
+    SPRITES[k].img = await loadImage(SPRITES[k].src);
+  }
+}
+
+function drawSprite(sheetKey, frameIndex, x, y, flip){
+  const img = SPRITES[sheetKey].img;
+  if (!img) return;
+
+  const fx = frameIndex % 4;
+  const fy = Math.floor(frameIndex / 4);
+  const sx = fx * FRAME_W;
+  const sy = fy * FRAME_H;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  if (flip) {
+    ctx.translate(x, y);
+    ctx.scale(-1, 1);
+    ctx.translate(-x, -y);
+  }
+  // desenha com escala arcade
+  const SCALE = 1.55;
+  const dw = FRAME_W * SCALE;
+  const dh = FRAME_H * SCALE;
+  ctx.drawImage(img, sx, sy, FRAME_W, FRAME_H, x - dw/2, y - dh, dw, dh);
+  ctx.restore();
+}
+
+// ---- AUDIO ----
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playSound(type){
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  const now = audioCtx.currentTime;
+  if (type==='hit'){
+    osc.type='sawtooth';
+    osc.frequency.setValueAtTime(100,now);
+    osc.frequency.exponentialRampToValueAtTime(0.01,now+0.15);
+    gain.gain.setValueAtTime(0.3,now);
+    gain.gain.exponentialRampToValueAtTime(0.01,now+0.15);
+    osc.start(); osc.stop(now+0.15);
+  } else if (type==='jump'){
+    osc.type='triangle';
+    osc.frequency.setValueAtTime(150,now);
+    osc.frequency.linearRampToValueAtTime(300,now+0.2);
+    gain.gain.setValueAtTime(0.2,now);
+    gain.gain.linearRampToValueAtTime(0,now+0.2);
+    osc.start(); osc.stop(now+0.2);
+  } else if (type==='die'){
+    osc.type='square';
+    osc.frequency.setValueAtTime(200,now);
+    osc.frequency.linearRampToValueAtTime(50,now+0.4);
+    gain.gain.setValueAtTime(0.3,now);
+    gain.gain.linearRampToValueAtTime(0,now+0.4);
+    osc.start(); osc.stop(now+0.4);
+  }
+}
+
+// ---- BACKGROUND ----
+function drawCityBackground(){
+  ctx.save();
+  ctx.setTransform(1,0,0,1,0,0);
+  ctx.fillStyle='#050010';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.restore();
+
+  const worldWidth = 200000;
+  const sky = ctx.createLinearGradient(0,-2000,0,WORLD_HORIZON_Y);
+  sky.addColorStop(0,'#0a0a2a');
+  sky.addColorStop(1,'#3a1a3a');
+  ctx.fillStyle=sky;
+  ctx.fillRect(camera.x-worldWidth/2,-10000,worldWidth,10000+WORLD_HORIZON_Y);
+
+  const street = ctx.createLinearGradient(0,WORLD_HORIZON_Y,0,WORLD_HORIZON_Y+2000);
+  street.addColorStop(0,'#111');
+  street.addColorStop(1,'#222');
+  ctx.fillStyle=street;
+  ctx.fillRect(camera.x-worldWidth/2,WORLD_HORIZON_Y,worldWidth,10000);
+
+  ctx.fillStyle='#444';
+  ctx.fillRect(camera.x-worldWidth/2,WORLD_HORIZON_Y,worldWidth,40);
+
+  const W_VIS = canvas.width / zoomLevel;
+  const viewLeft = camera.x - W_VIS;
+  const viewRight = camera.x + W_VIS*2;
+
+  const tileWidth = 200;
+  const parallaxSpeed = 0.5;
+  const parallaxOffset = camera.x * (1-parallaxSpeed);
+  const startIdx = Math.floor((viewLeft-1000-parallaxOffset)/tileWidth);
+  const endIdx = Math.ceil((viewRight+1000-parallaxOffset)/tileWidth);
+
+  ctx.fillStyle='#050510';
+  for(let i=startIdx;i<=endIdx;i++){
+    const bx = i*tileWidth + parallaxOffset;
+    const seed = Math.sin(i*999);
+    const h = 220 + Math.abs(seed)*420;
+    ctx.fillRect(bx, WORLD_HORIZON_Y-h, tileWidth+2, h);
+    ctx.fillStyle = (i%5===0)?'#aa0000':'#444';
+    for(let wy=WORLD_HORIZON_Y-h+20; wy<WORLD_HORIZON_Y-20; wy+=60){
+      if (Math.abs(Math.sin(wy*i))>0.6) ctx.fillRect(bx+40,wy,10,20);
+      if (Math.abs(Math.cos(wy*i))>0.6) ctx.fillRect(bx+120,wy,10,20);
+    }
+    ctx.fillStyle='#050510';
+  }
+}
+
+// ---- ENTITIES ----
+class Entity {
+  constructor(x,y,type,sheetKey){
+    this._id = ENTITY_ID_SEQ++;
+    this.x=x; this.y=y; this.z=0;
+    this.vx=0; this.vy=0; this.vz=0;
+    this.type=type;
+    this.sheetKey=sheetKey;
+    this.facingRight=true;
+    this.state='idle';
+    this.hitTimer=0;
+    this.flashTimer=0;
+    this.animT=0;
+    this.hp = (type==='player')?9999:30;
+    this.name='';
+    // palette/visual
+    this.style = makeHeroPalette(sheetKey);
+  }
+
+  updateBase(){
+    if (this.state==='dead') return;
+
+    this.animT += 0.12 + Math.min(0.25, Math.hypot(this.vx,this.vy)*0.02);
+
+    this.z += this.vz;
+    if (this.z>0) this.vz -= GRAVITY;
+    if (this.z<=0){ this.z=0; this.vz=0; }
+
+    this.x += this.vx;
+    this.y += this.vy;
+
+    if (this.y < GROUND_Y_MIN) this.y = GROUND_Y_MIN;
+    if (this.y > GROUND_Y_MAX) this.y = GROUND_Y_MAX;
+
+    if (this.z===0){
+      this.vx *= 0.85;
+      this.vy *= 0.85;
+    }
+
+    if (this.hitTimer>0) this.hitTimer--;
+    if (this.flashTimer>0) this.flashTimer--;
+
+    if ((this.state==='punch' || this.state==='kick') && this.hitTimer===0) {
+      this.state='idle';
+    }
+  }
+
+  draw(){
+    if (this.state==='dead') return;
+
+    // sombra
+    ctx.fillStyle='rgba(0,0,0,0.5)';
+    ctx.beginPath();
+    const scale = 1 - (this.z/300);
+    ctx.ellipse(this.x, this.y, 28*scale, 10*scale, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    // hit flash
+    if (this.flashTimer>0 && (Math.floor(Date.now()/50)%2===0)) return;
+
+    // render
+    const frames = ANIMS[this.state] || ANIMS.idle;
+    const idx = frames[Math.floor(this.animT) % frames.length];
+    const drawX = this.x;
+    const drawY = this.y - this.z;
+
+    if (HERO_MODE) {
+      drawHero(ctx, this, drawX, drawY);
+    } else {
+      drawSprite(this.sheetKey, idx, drawX, drawY, !this.facingRight);
+    }
+
+    // nome da guia (nome completo) + hp
+    if (this.type==='enemy'){
+      drawNameTag(ctx, String(this.name || ''), this.x, drawY - 110);
+
+      ctx.save();
+      ctx.fillStyle='#000'; ctx.fillRect(this.x-26, drawY-12, 52, 7);
+      ctx.fillStyle='#f00'; ctx.fillRect(this.x-25, drawY-11, 50*Math.max(0,this.hp)/30, 5);
+      ctx.restore();
+    }
+  }
+}
+
+class Player extends Entity {
+  constructor(){
+    super(100, 400, 'player', 'player');
+    this.speed=12;
+    this.targetEnemy=null;
+    this.targetDest=null;
+  }
+
+  update(){
+    if (this.targetDest){
+      const dx=this.targetDest.x-this.x;
+      const dy=this.targetDest.y-this.y;
+      const dist=Math.hypot(dx,dy);
+      if (dist>10){
+        this.vx=(dx/dist)*this.speed;
+        this.vy=(dy/dist)*this.speed;
+        this.facingRight=dx>0;
+        this.state='walk';
+      } else {
+        this.x=this.targetDest.x;
+        this.y=this.targetDest.y;
+        this.vx=0; this.vy=0;
+        this.targetDest=null;
+        this.state='idle';
+      }
+    } else if (this.targetEnemy){
+      if (this.targetEnemy.state==='dead'){
+        this.targetEnemy=null;
+      } else {
+        const dx=this.targetEnemy.x-this.x;
+        const dy=this.targetEnemy.y-this.y;
+        const dist=Math.hypot(dx,dy);
+        if (dist>60){
+          this.vx=(dx/dist)*(this.speed*1.2);
+          this.vy=(dy/dist)*(this.speed*1.2);
+          this.facingRight=dx>0;
+          this.state='walk';
+        } else {
+          this.vx=(dx/dist)*4;
+          this.vy=0;
+          this.facingRight=dx>0;
+          if (this.z===0){ this.vz=18; playSound('jump'); }
+          if (this.z>0){
+            this.state='kick';
+            this.hitTimer=20;
+            checkHit(this);
+            if (this.hitTimer<5) this.targetEnemy=null;
+          }
+        }
+      }
+    } else if (this.hitTimer===0){
+      let moving=false;
+      if (keys['ArrowLeft']){ this.vx=-this.speed; this.facingRight=false; moving=true; }
+      if (keys['ArrowRight']){ this.vx=this.speed; this.facingRight=true; moving=true; }
+      if (keys['ArrowUp']){ this.vy=-this.speed; moving=true; }
+      if (keys['ArrowDown']){ this.vy=this.speed; moving=true; }
+      if (moving){
+        this.state='walk';
+        this.targetDest=null;
+        this.targetEnemy=null;
+      } else if (this.state==='walk'){
+        this.state='idle';
+      }
+
+      if (keys['x'] && this.z===0){
+        this.vz=15;
+        playSound('jump');
+        keys['x']=false;
+        this.targetEnemy=null;
+        this.targetDest=null;
+      }
+
+      if (keys['z']){
+        if (this.z>0){ this.state='kick'; this.hitTimer=20; }
+        else { this.state='punch'; this.hitTimer=15; }
+        keys['z']=false;
+        checkHit(this);
+        this.targetEnemy=null;
+        this.targetDest=null;
+      }
+    }
+
+    this.updateBase();
+  }
+}
+
+const ENEMY_SHEETS = ['enemy_male','enemy_female','enemy_male','enemy_female','boss'];
+
+class Enemy extends Entity {
+  constructor(name,x,y){
+    const sheetKey = ENEMY_SHEETS[Math.floor(Math.random()*ENEMY_SHEETS.length)];
+    super(x,y,'enemy',sheetKey);
+    this.name=name;
+    this.hp = (sheetKey==='boss') ? 60 : 30;
+    this.speed = (sheetKey==='boss') ? (1.8 + Math.random()*0.5) : (2.2 + Math.random());
+    this.cooldown=0;
+  }
+
+  update(player){
+    if (this.state==='dead') return;
+
+    if (this.flashTimer===0){
+      const dx=player.x-this.x;
+      const dy=player.y-this.y;
+      const dist=Math.hypot(dx,dy);
+      if (dist>60){
+        this.vx=(dx/dist)*this.speed;
+        this.vy=(dy/dist)*(this.speed*0.7);
+        this.facingRight=dx>0;
+        this.state='walk';
+      } else {
+        this.vx=0; this.vy=0;
+        this.cooldown--;
+        if (this.cooldown<=0){
+          this.state='punch';
+          this.hitTimer=20;
+          this.cooldown=50+Math.random()*50;
+          if (Math.abs(player.y-this.y)<30 && player.z<30){
+            player.vx = this.facingRight ? 5 : -5;
+            createParticle(player.x, player.y-100, 'BLOCKED!', '#aaa');
+          }
+        }
+      }
+    }
+
+    this.updateBase();
+
+    if (this.hp<=0){
+      this.state='dead';
+      playSound('die');
+      createParticle(this.x, this.y-100, 'FATALITY!', '#f00');
+      gameState.score++;
+      document.getElementById('scoreVal').innerText = gameState.score;
+      setTimeout(()=>{
+        gameState.enemies = gameState.enemies.filter(e=>e!==this);
+        saveAuto();
+      }, 450);
+    }
+  }
+}
+
+function checkHit(attacker){
+  const damage = attacker.state==='kick' ? 15 : 10;
+  const rangeX = attacker.state==='kick' ? 110 : 85;
+  const hitX = attacker.facingRight ? attacker.x : attacker.x - rangeX;
+
+  gameState.enemies.forEach(e=>{
+    if (e.state==='dead') return;
+    if (
+      Math.abs(e.y-attacker.y)<55 &&
+      Math.abs(e.z-attacker.z)<60 &&
+      e.x>hitX && e.x<hitX+rangeX
+    ){
+      e.hp -= damage;
+      e.flashTimer = 10;
+      e.vx = attacker.facingRight ? 15 : -15;
+      playSound('hit');
+      createParticle(e.x, e.y-e.z-90, 'POW!', '#fff');
+    }
+  });
+}
+
+function createParticle(x,y,text,color){
+  gameState.particles.push({x,y,text,color,life:40});
+}
+function createMarker(x,y){
+  gameState.markers.push({x,y,life:30,maxLife:30});
+}
+
+// ---- COLLISION (FAST) ----
+let collFrame=0;
+function resolveCollisionsFast(){
+  // Anti-aglomeracao: resolve apenas perto da camera e com grade (rapido).
+  const entities = [gameState.player, ...gameState.enemies].filter(e => e && e.state !== 'dead');
+  const cell = 90;
+  const grid = new Map();
+
+  // so quem esta relativamente proximo da tela (evita custo com centenas)
+  const W_VIS = canvas.width / zoomLevel;
+  const H_VIS = canvas.height / zoomLevel;
+  const viewLeft = camera.x - W_VIS * 0.6;
+  const viewRight = camera.x + W_VIS * 1.6;
+  const viewTop = camera.y - H_VIS * 0.6;
+  const viewBot = camera.y + H_VIS * 1.6;
+
+  const visible = entities.filter(e => e.x >= viewLeft && e.x <= viewRight && e.y >= viewTop && e.y <= viewBot);
+
+  function key(cx, cy){ return cx + ',' + cy; }
+  for (const e of visible){
+    const cx = Math.floor(e.x / cell);
+    const cy = Math.floor(e.y / cell);
+    const k = key(cx, cy);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(e);
+  }
+
+  // 2 iteracoes deixam bem solido sem virar "slow motion"
+  for (let iter=0; iter<2; iter++){
+    for (const e of visible){
+      const cx = Math.floor(e.x / cell);
+      const cy = Math.floor(e.y / cell);
+      for (let ox=-1; ox<=1; ox++){
+        for (let oy=-1; oy<=1; oy++){
+          const bucket = grid.get(key(cx+ox, cy+oy));
+          if (!bucket) continue;
+          for (const o of bucket){
+            if (o === e) continue;
+            // evita dupla resolucao
+            if (o._id < e._id) continue;
+
+            const dx = e.x - o.x;
+            const dy = e.y - o.y;
+            const dist = Math.hypot(dx, dy) || 0.0001;
+
+            // distancia minima baseada no "corpo"
+            const minDist = 54;
+            if (dist < minDist){
+              const push = (minDist - dist) * 0.5;
+              const px = (dx / dist) * push;
+              const py = (dy / dist) * push;
+              e.x += px; e.y += py;
+              o.x -= px; o.y -= py;
+
+              // clamp no chao
+              if (e.y < GROUND_Y_MIN) e.y = GROUND_Y_MIN;
+              if (e.y > GROUND_Y_MAX) e.y = GROUND_Y_MAX;
+              if (o.y < GROUND_Y_MIN) o.y = GROUND_Y_MIN;
+              if (o.y > GROUND_Y_MAX) o.y = GROUND_Y_MAX;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// ---- INPUT ----
+window.addEventListener('wheel', e=>{
+  e.preventDefault();
+  const oldZoom = zoomLevel;
+  const zoomDelta = e.deltaY * -0.001;
+  const newZoom = Math.min(Math.max(0.4, oldZoom + zoomDelta), 2.0);
+
+  const screenCenterX = canvas.width/2;
+  const screenCenterY = canvas.height/2;
+  const worldCenterX = screenCenterX/oldZoom + camera.x;
+  const worldCenterY = screenCenterY/oldZoom + camera.y;
+
+  zoomLevel = newZoom;
+  camera.x = worldCenterX - screenCenterX/newZoom;
+  camera.y = worldCenterY - screenCenterY/newZoom;
+  document.getElementById('zoomDisplay').innerText = Math.round(zoomLevel*100)+'%';
+},{passive:false});
+
+canvas.addEventListener('mousedown', e=>{
+  isMouseDown=true;
+  startMouseX=e.clientX; startMouseY=e.clientY;
+  lastMouseX=e.clientX; lastMouseY=e.clientY;
+  isDraggingCamera=false;
+  document.body.style.cursor='grabbing';
+});
+
+window.addEventListener('mousemove', e=>{
+  if (!isMouseDown) return;
+  if (Math.abs(e.clientX-startMouseX)>5 || Math.abs(e.clientY-startMouseY)>5) isDraggingCamera=true;
+  if (!isDraggingCamera) return;
+  const dx = e.clientX-lastMouseX;
+  const dy = e.clientY-lastMouseY;
+  camera.x -= dx/zoomLevel;
+  camera.y -= dy/zoomLevel;
+  camera.y = Math.min(Math.max(camera.y, -1000), 1000);
+  lastMouseX=e.clientX; lastMouseY=e.clientY;
+});
+
+window.addEventListener('mouseup', e=>{
+  isMouseDown=false;
+  document.body.style.cursor='default';
+
+  if (!isDraggingCamera && gameState.player && gameState.running){
+    const rect = canvas.getBoundingClientRect();
+    const mouseX = (e.clientX-rect.left)/zoomLevel + camera.x;
+    const mouseY = (e.clientY-rect.top)/zoomLevel + camera.y;
+    const targetY = Math.max(GROUND_Y_MIN, Math.min(GROUND_Y_MAX, mouseY));
+
+    let clickedEnemy=null;
+    let minDist=9999;
+    gameState.enemies.forEach(enemy=>{
+      if (enemy.state==='dead') return;
+      const d = Math.hypot(mouseX-enemy.x, mouseY-(enemy.y-enemy.z-50));
+      if (d<100 && d<minDist){ clickedEnemy=enemy; minDist=d; }
+    });
+
+    if (clickedEnemy){
+      gameState.player.targetEnemy = clickedEnemy;
+      createParticle(clickedEnemy.x, clickedEnemy.y-150, 'TARGET!', '#0f0');
+    } else {
+      gameState.player.targetEnemy = null;
+      gameState.player.targetDest = { x: mouseX, y: targetY };
+      createMarker(mouseX, targetY);
+    }
+  }
+
+  isDraggingCamera=false;
+});
+
+// ---- LOOP ----
+function loop(){
+  requestAnimationFrame(loop);
+
+  if (gameState.running) resolveCollisionsFast();
+
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.save();
+  ctx.scale(zoomLevel, zoomLevel);
+  ctx.translate(-camera.x, -camera.y);
+
+  drawCityBackground();
+
+  if (gameState.running){
+    gameState.markers.forEach((m,i)=>{
+      ctx.save();
+      ctx.strokeStyle='#0f0';
+      ctx.lineWidth=4;
+      ctx.globalAlpha=m.life/m.maxLife;
+      const size = 40*(m.life/m.maxLife);
+      ctx.beginPath();
+      ctx.ellipse(m.x,m.y,size,size*0.3,0,0,Math.PI*2);
+      ctx.stroke();
+      ctx.restore();
+      m.life--; if (m.life<=0) gameState.markers.splice(i,1);
+    });
+
+    const all=[gameState.player, ...gameState.enemies];
+    all.sort((a,b)=>a.y-b.y);
+    all.forEach(e=>{
+      if (e.type==='player') e.update();
+      else e.update(gameState.player);
+      e.draw();
+    });
+
+    gameState.particles.forEach((p,i)=>{
+      ctx.save();
+      ctx.fillStyle=p.color;
+      ctx.strokeStyle='#000';
+      ctx.lineWidth=3;
+      ctx.font='italic bold 40px Impact';
+      ctx.strokeText(p.text,p.x,p.y);
+      ctx.fillText(p.text,p.x,p.y);
+      ctx.restore();
+      p.y -= 2; p.life--;
+      if (p.life<=0) gameState.particles.splice(i,1);
+    });
+  }
+
+  ctx.restore();
+}
+
+function resize(){
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+
+function startGame(){
+  document.getElementById('instructions').style.display='none';
+  if (audioCtx.state==='suspended') audioCtx.resume();
+  gameState.running=true;
+
+  camera.x = 100 - (canvas.width/zoomLevel)/2;
+  camera.y = (GROUND_Y_MIN+GROUND_Y_MAX)/2 - (canvas.height/zoomLevel)/2;
+  nextSpawnX = camera.x + 500;
+}
+
+function spawnEnemyByName(name){
+  if (nextSpawnX < camera.x + 500) nextSpawnX = camera.x + 500;
+  const minSpacing = 380;
+  nextSpawnX += minSpacing + Math.random()*200;
+  const ex = nextSpawnX;
+  const ey = GROUND_Y_MIN + Math.random()*(GROUND_Y_MAX-GROUND_Y_MIN);
+  gameState.enemies.push(new Enemy(name, ex, ey));
+  if (!gameState.running) startGame();
+}
+
+function handlePdfUpload(input){
+  const files = input.files;
+  for (let i=0;i<files.length;i++) spawnEnemyByName(files[i].name);
+  input.value='';
+}
+
+function saveAuto(){
+  localStorage.setItem('sor_score', String(gameState.score));
+}
+
+function saveGameJSON(){
+  const data = { score: gameState.score, enemies: gameState.enemies.map(e=>e.name) };
+  const a = document.createElement('a');
+  a.href = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(data));
+  a.download = 'save_streets.json';
+  a.click();
+}
+
+function loadGameJSON(input){
+  const f = input.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = e=>{
+    const d = JSON.parse(e.target.result);
+    gameState.score = d.score || 0;
+    document.getElementById('scoreVal').innerText = gameState.score;
+    gameState.enemies = [];
+    if (Array.isArray(d.enemies)) d.enemies.forEach(n=>spawnEnemyByName(n));
+  };
+  r.readAsText(f);
+}
+
+function resetGame(){
+  gameState.score=0;
+  gameState.enemies=[];
+  document.getElementById('scoreVal').innerText='0';
+  localStorage.removeItem('sor_score');
+}
+
+// ---- COMPAT: mensagens do site ----
+window.addEventListener('message', (event)=>{
+  const d = event.data || {};
+  if (d.type === 'spawn' && (d.label || d.name)) {
+    spawnEnemyByName(String(d.label || d.name));
+  }
+  if (d.type === 'ADD_GUIA' && d.name) {
+    spawnEnemyByName(String(d.name));
+  }
+  if (d.type === 'reset') {
+    resetGame();
+  }
+});
+
+// API compat do site
+window.fightSpawnFighter = function(label){
+  spawnEnemyByName(String(label||''));
+};
+window.fightReset = function(){
+  resetGame();
+};
+
+async function init(){
+  window.addEventListener('keydown', e=>keys[e.key]=true);
+  window.addEventListener('keyup', e=>keys[e.key]=false);
+  window.addEventListener('resize', resize);
+  resize();
+
+  await loadSprites();
+
+  gameState.player = new Player();
+  const saved = localStorage.getItem('sor_score');
+  if (saved){
+    gameState.score = parseInt(saved,10) || 0;
+    document.getElementById('scoreVal').innerText = gameState.score;
+  }
+  loop();
+}
+
+init();
+</script>
+</body>
+</html>
